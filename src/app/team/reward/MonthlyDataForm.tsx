@@ -283,6 +283,16 @@ export default function MonthlyDataForm({
   );
 
   useEffect(() => {
+    // React can reset the form during commit, when its synthetic onReset is
+    // inactive. Keep the visible checkboxes in sync with the saved claims.
+    const form = monthlyFormRef.current;
+    if (!form) return;
+    const keepValues = (event: Event) => event.preventDefault();
+    form.addEventListener("reset", keepValues);
+    return () => form.removeEventListener("reset", keepValues);
+  }, []);
+
+  useEffect(() => {
     if (confirmEmptyPage) dialogRef.current?.showModal();
     else dialogRef.current?.close();
   }, [confirmEmptyPage]);
@@ -694,7 +704,7 @@ export default function MonthlyDataForm({
         />
       </form>
 
-      <form ref={monthlyFormRef} action={formAction} noValidate onReset={(event) => event.preventDefault()} onSubmitCapture={handleFormSubmit} className="space-y-6">
+      <form ref={monthlyFormRef} action={formAction} noValidate onSubmitCapture={handleFormSubmit} className="space-y-6">
         <input type="hidden" name="base_revision" value={monthlyRevision} />
         <input type="hidden" name="content_entries" value={JSON.stringify(contentEntries)} />
         <input type="hidden" name="content_page_acknowledged" defaultValue="no" />

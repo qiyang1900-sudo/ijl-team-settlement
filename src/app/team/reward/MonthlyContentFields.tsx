@@ -187,6 +187,11 @@ export default function MonthlyContentFields({
                             <details data-content-entry-id={entry.id} className="border-t border-slate-100 pt-2">
                               <summary className="cursor-pointer text-xs font-semibold text-slate-600">
                                 投稿者・申請項目・証明画像
+                                {!disabled && !entry.claims.length && (
+                                  <span className="ml-3 inline-block text-amber-800">
+                                    申請項目：未選択
+                                  </span>
+                                )}
                               </summary>
                               <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                                 <label className="grid gap-1 text-xs text-slate-600">
@@ -335,7 +340,7 @@ export default function MonthlyContentFields({
                                 className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-xs"
                               >
                                 <legend className="mb-2 font-semibold text-slate-600">
-                                  申請項目
+                                  申請項目（1つ以上必須）
                                 </legend>
                                 {Object.entries(contentClaimLabels).map(
                                   ([value, label]) => (

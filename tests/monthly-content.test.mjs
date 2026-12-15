@@ -70,6 +70,7 @@ test("monthly roster names use the month-specific team after a player transfer",
 
 const work = (changes = {}) => ({
   ...api.emptyContentEntry("work-1", "designated"),
+  claims: ["designated"],
   title: "Test video",
   url: "https://youtu.be/example",
   accountId: "official",
@@ -397,6 +398,46 @@ function actionHarness(existing, { conflict = false, uploadError = null, writeEr
     revalidated,
   };
 }
+
+test("new works require explicit claims in both sections, including after draft recovery", async () => {
+  const entries = ["designated", "popular"].map((section) => {
+    const entry = api.emptyContentEntry(section, section);
+    assert.deepEqual(plain(entry.claims), []);
+    return work({
+      id: entry.id,
+      section,
+      claims: entry.claims,
+      url: `https://youtu.be/${section}`,
+      views: "50000",
+    });
+  });
+  const h = actionHarness(null);
+  const draft = await h.save({}, h.form("draft", entries));
+  assert.equal(draft.status, "success");
+  const saved = api.parseMonthlyContent(h.payload().content_entries);
+  assert.deepEqual(plain(saved.map((entry) => entry.claims)), [[], []]);
+  const next = actionHarness({ ...h.payload(), id: "row" });
+  const result = await next.save({}, next.form("submit", saved));
+  assert.equal(result.status, "error");
+  assert.match(result.message, /「指定動画」1件目.*申請項目を1つ以上/);
+  assert.match(result.message, /「超人気動画・投稿」1件目.*申請項目を1つ以上/);
+  assert.equal(next.writes(), 0);
+  assert.equal(next.uploads(), 0);
+});
+
+test("missing or invalid claims are never inferred from the section; explicit selections survive", () => {
+  for (const section of ["designated", "popular"]) {
+    for (const claims of [undefined, null, "hot_video", ["unknown"]]) {
+      const [entry] = api.parseMonthlyContent(JSON.stringify([work({ section, claims })]));
+      assert.deepEqual(plain(entry.claims), []);
+      assert.match(api.validateMonthlyContent([entry], "2026-06", ["official"])[0], /申請項目/);
+    }
+    const claims = ["designated", "hot_video"];
+    const [entry] = api.parseMonthlyContent([work({ section, claims, views: "50000" })]);
+    assert.deepEqual(plain(entry.claims), claims);
+    assert.deepEqual(plain(api.validateMonthlyContent([entry], "2026-06", ["official"])), []);
+  }
+});
 
 test("server returns the same grouped error before writing or uploading, while allowing an incomplete draft", async () => {
   const h = actionHarness(null);
