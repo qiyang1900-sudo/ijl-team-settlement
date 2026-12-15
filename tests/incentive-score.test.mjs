@@ -157,6 +157,7 @@ function automaticFixture(count = 1, month = "2026-10") {
     submission.content_skipped = false;
     submission.content_entries = Array.from({ length: 12 }, (_, index) => ({
       ...content.emptyContentEntry(`work-${index}`, "designated"),
+      claims: ["designated"],
       title: `Work ${index}`,
       accountId: "official",
       platform: index < 4 ? "youtube" : "youtube_short",
@@ -687,6 +688,7 @@ test("archive only supplements designated claims without changing existing websi
   const works = f.context.designatedSources.find((source) => source.team === "AWG" && source.entries.length).entries;
   f.context.submissions[0].content_entries = works.map((entry, i) => ({
     ...content.emptyContentEntry(`existing-${i}`, "designated"),
+    claims: ["designated"],
     accountId: "official", title: entry.title, platform: "youtube",
     url: i === 4 ? entry.url + "?si=other" : entry.url,
     publishedOn: "2026-09-30",

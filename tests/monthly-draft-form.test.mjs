@@ -113,6 +113,7 @@ function harness({ draft, readFails = false, archiveFails = false, actionResult,
 test("content submit errors open page two, follow the grouped rows and clear when corrected without losing drafts", () => {
   const entries = ["a", "b", "c", "d", "e"].map((id) => ({
     ...content.emptyContentEntry(id, ["b", "e"].includes(id) ? "popular" : "designated"),
+    claims: ["b", "e"].includes(id) ? ["hot_video"] : ["designated"],
     title: id, accountId: "official", url: `https://youtu.be/${id}`, publishedOn: "2026-08-01", views: "50000", durationSeconds: id === "d" ? "" : "300",
   }));
   const h = harness({ initialContentEntries: entries });

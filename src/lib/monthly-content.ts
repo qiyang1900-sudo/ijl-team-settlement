@@ -73,7 +73,7 @@ export function emptyContentEntry(
     likes: "",
     durationSeconds: "",
     topic: "general",
-    claims: section === "designated" ? ["designated"] : ["hot_video"],
+    claims: [],
     imageName: "",
     imageUrl: "",
     imageMimeType: "",
@@ -259,7 +259,7 @@ export function getMonthlyContentIssues(
     )
       errors.push(`${label}：対象月内の投稿日を入力してください。`);
     if (!entry.claims.length)
-      errors.push(`${label}：申請項目を選択してください。`);
+      errors.push(`${label}：申請項目を1つ以上選択してください。`);
     if (
       entry.claims.includes("designated") &&
       !entry.platform.startsWith("youtube")
