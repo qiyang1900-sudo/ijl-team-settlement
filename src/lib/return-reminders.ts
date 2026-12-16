@@ -13,11 +13,14 @@ import {
 type MonthlyReturnReminderRow = {
   id: string;
   target_month: string | null;
+  submitted_at: string | null;
+  salary_submitted_at: string | null;
   teams: DiscordReminderTeam | DiscordReminderTeam[] | null;
 };
 
 type ProjectReturnReminderRow = {
   id: string;
+  submitted_at: string | null;
   projects:
     | {
         id: string | null;
@@ -49,6 +52,8 @@ export async function sendMonthlyReturnReminder({
         `
         id,
         target_month,
+        submitted_at,
+        salary_submitted_at,
         teams (
           id,
           name,
@@ -86,6 +91,7 @@ export async function sendMonthlyReturnReminder({
           : "monthly_data_returned",
       itemId: row.target_month || row.id,
       targetMonth: row.target_month,
+      submittedAt: reviewKind === "salary" ? row.salary_submitted_at : row.submitted_at,
       targetLabel,
       returnReason,
     });
@@ -109,6 +115,7 @@ export async function sendProjectReturnReminder({
       .select(
         `
         id,
+        submitted_at,
         projects (
           id,
           title
@@ -143,6 +150,7 @@ export async function sendProjectReturnReminder({
       reminderType: "project_submission_returned",
       itemId: project?.id || row.id,
       targetMonth: null,
+      submittedAt: row.submitted_at,
       targetLabel: project?.title || "提出物",
       returnReason,
     });
@@ -157,6 +165,7 @@ async function sendReturnReminder({
   reminderType,
   itemId,
   targetMonth,
+  submittedAt,
   targetLabel,
   returnReason,
 }: {
@@ -165,6 +174,7 @@ async function sendReturnReminder({
   reminderType: DiscordReminderKind;
   itemId: string;
   targetMonth: string | null;
+  submittedAt: string | null;
   targetLabel: string;
   returnReason?: string | null;
 }) {
@@ -174,14 +184,14 @@ async function sendReturnReminder({
     reminderType,
     itemId,
     targetMonth,
-    reminderKey: getReturnReminderKey(),
+    reminderKey: getReturnReminderKey(submittedAt),
     content: buildReturnReminderMessage({
       team,
       targetLabel,
       returnReason,
     }),
     dryRun: false,
-    skipSameDaySentCheck: true,
+    source: "review_return",
   });
 }
 
@@ -193,7 +203,10 @@ function formatMonthlyTargetLabel(targetMonth: string | null, suffix: string) {
   return `${formatReminderMonth(targetMonth)}月${suffix}`;
 }
 
-function getReturnReminderKey() {
+function getReturnReminderKey(submittedAt: string | null) {
+  // Each resubmission can have a new reason, even within the same minute.
+  if (submittedAt) return `returned-submission-${submittedAt}`;
+  // Older imported records do not always have a submission timestamp.
   return `returned-${Math.floor(Date.now() / (10 * 60 * 1000))}`;
 }
 

@@ -1,5 +1,4 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { getAdminSession } from "@/lib/admin-auth";
 import { createSupabaseServerClient } from "@/lib/supabase-server";
 import {
   buildMonthlyReminderSettings,
@@ -11,7 +10,7 @@ import {
   formatReminderMonth,
   getTokyoDateKey,
   getTokyoDayDiff,
-  isTokyoWeekend,
+  getScheduledReminderSkipReason,
   sendDiscordReminderOnce,
 } from "@/lib/discord-reminders";
 
@@ -45,22 +44,16 @@ type ProjectTeamRow = {
   status: string | null;
 };
 
-type ReminderSchedule = {
-  reminderKey: string;
-  label: string;
-};
-
 export async function GET(request: Request) {
-  return handleDiscordReminders(request);
-}
+  const secret = process.env.CRON_SECRET;
+  const url = new URL(request.url);
+  if (!secret || request.headers.get("authorization") !== `Bearer ${secret}` ||
+      url.searchParams.get("source") === "admin_reviews") {
+    return Response.json({ error: "Unauthorized" }, { status: 401 });
+  }
 
-export async function POST(request: Request) {
-  return handleDiscordReminders(request);
-}
-
-async function handleDiscordReminders(request: Request) {
   try {
-    return await runDiscordReminders(request);
+    return await runDiscordReminders(url);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Discord 提醒读取失败";
     console.error("Discord reminder batch stopped", { error: message });
@@ -68,24 +61,17 @@ async function handleDiscordReminders(request: Request) {
   }
 }
 
-async function runDiscordReminders(request: Request) {
-  if (!(await isAuthorized(request))) {
-    return Response.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
-  const url = new URL(request.url);
+async function runDiscordReminders(url: URL) {
   const dryRun = isDryRunRequest(url);
-  const source = url.searchParams.get("source") === "admin_reviews" ? "admin_page_auto" : "scheduled";
   const now = new Date();
   const todayKey = getTokyoDateKey(now);
-
-  // Apply the rest-day rule only to automatic reminders, including admin-page nudges.
-  if (isTokyoWeekend(now)) {
+  const skipReason = getScheduledReminderSkipReason(now);
+  if (skipReason) {
     return Response.json({
       ok: true,
       dryRun,
       today: todayKey,
-      skipReason: "weekend",
+      skipReason,
       sent: 0,
       wouldSend: 0,
       skipped: 0,
@@ -176,10 +162,11 @@ async function runDiscordReminders(request: Request) {
       ).length,
   };
 
+  // The log's unique key includes team, reminder type and item. A change of
+  // deadline must not create another automatic delivery slot on the same day.
+  const reminderKey = `scheduled-${todayKey}`;
   for (const setting of monthlySettings) {
-    const schedule = getReminderSchedule(setting.deadline_at, now, todayKey);
-
-    if (!schedule) {
+    if (!isReminderDue(setting.deadline_at, now)) {
       continue;
     }
 
@@ -195,10 +182,10 @@ async function runDiscordReminders(request: Request) {
         reminderType: "monthly_data",
         itemId: setting.target_month,
         targetMonth: setting.target_month,
-        reminderKey: schedule.reminderKey,
+        reminderKey,
         content,
         dryRun,
-        source,
+        source: "scheduled",
       });
 
       results[result] += 1;
@@ -206,13 +193,7 @@ async function runDiscordReminders(request: Request) {
   }
 
   for (const setting of monthlySettings) {
-    const schedule = getReminderSchedule(
-      setting.salary_screenshot_deadline_at || null,
-      now,
-      todayKey
-    );
-
-    if (!schedule) {
+    if (!isReminderDue(setting.salary_screenshot_deadline_at, now)) {
       continue;
     }
 
@@ -228,10 +209,10 @@ async function runDiscordReminders(request: Request) {
         reminderType: "monthly_salary_screenshot",
         itemId: setting.target_month,
         targetMonth: setting.target_month,
-        reminderKey: schedule.reminderKey,
+        reminderKey,
         content,
         dryRun,
-        source,
+        source: "scheduled",
       });
 
       results[result] += 1;
@@ -239,9 +220,7 @@ async function runDiscordReminders(request: Request) {
   }
 
   for (const project of projects) {
-    const schedule = getReminderSchedule(project.deadline_at, now, todayKey);
-
-    if (!schedule) {
+    if (!isReminderDue(project.deadline_at, now)) {
       continue;
     }
 
@@ -262,10 +241,10 @@ async function runDiscordReminders(request: Request) {
         reminderType: "project_submission",
         itemId: project.id,
         targetMonth: null,
-        reminderKey: schedule.reminderKey,
+        reminderKey,
         content,
         dryRun,
-        source,
+        source: "scheduled",
       });
 
       results[result] += 1;
@@ -352,73 +331,12 @@ function buildProjectReminderMessage({
   });
 }
 
-function getReminderSchedule(
-  deadlineAt: string | null,
-  now: Date,
-  todayKey: string
-): ReminderSchedule | null {
-  if (!deadlineAt) {
-    return null;
-  }
-
+function isReminderDue(deadlineAt: string | null | undefined, now: Date) {
+  if (!deadlineAt) return false;
   const deadline = new Date(deadlineAt);
-
-  if (Number.isNaN(deadline.getTime())) {
-    return null;
-  }
-
+  if (Number.isNaN(deadline.getTime())) return false;
   const daysUntil = getTokyoDayDiff(now, deadline);
-
-  if (now.getTime() > deadline.getTime()) {
-    return {
-      reminderKey: `overdue-${todayKey}`,
-      label: "提出期限を過ぎています。確認できるまで毎日リマインドします。",
-    };
-  }
-
-  if (daysUntil === 0) {
-    return {
-      reminderKey: `due-today-${todayKey}`,
-      label: "提出期限は本日です。",
-    };
-  }
-
-  if (daysUntil === 7) {
-    return {
-      reminderKey: "before-7",
-      label: "提出期限の1週間前です。",
-    };
-  }
-
-  if (daysUntil === 3 || daysUntil === 1) {
-    return {
-      reminderKey: `before-${daysUntil}`,
-      label: `提出期限の${daysUntil}日前です。`,
-    };
-  }
-
-  return null;
-}
-
-async function isAuthorized(request: Request) {
-  const secret = process.env.CRON_SECRET;
-
-  if (!secret) {
-    return true;
-  }
-
-  const url = new URL(request.url);
-
-  if (
-    request.headers.get("authorization") === `Bearer ${secret}` ||
-    url.searchParams.get("secret") === secret
-  ) return true;
-
-  // The admin page uses its session, never a browser-visible cron secret.
-  return request.method === "POST" &&
-    url.searchParams.get("source") === "admin_reviews" &&
-    request.headers.get("origin") === url.origin &&
-    !!(await getAdminSession());
+  return daysUntil <= 0 || daysUntil === 1 || daysUntil === 3 || daysUntil === 7;
 }
 
 function isDryRunRequest(url: URL) {

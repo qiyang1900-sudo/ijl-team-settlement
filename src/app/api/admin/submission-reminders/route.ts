@@ -505,6 +505,7 @@ async function sendRows<T>(
       ...input,
       supabase,
       dryRun,
+      source: "manual",
     });
 
     stats[result] += 1;

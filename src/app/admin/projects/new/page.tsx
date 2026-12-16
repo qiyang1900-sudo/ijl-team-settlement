@@ -152,7 +152,7 @@ async function sendNewProjectDiscordReminders({
           statusLabel: "未提出",
         }),
         dryRun: false,
-        skipSameDaySentCheck: true,
+        source: "project_created",
       })
     )
   );

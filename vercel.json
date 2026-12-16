@@ -2,7 +2,7 @@
   "crons": [
     {
       "path": "/api/cron/discord-reminders",
-      "schedule": "0 1 * * *"
+      "schedule": "0 1 * * 1-5"
     },
     {
       "path": "/api/cron/monthly-drive-backup",
