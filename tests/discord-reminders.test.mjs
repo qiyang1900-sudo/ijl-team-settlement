@@ -12,7 +12,7 @@ const team = { id: "team", name: "Test", short_name: "TEST", discord_webhook_url
 function harness(options = {}) {
   const writes = [], requests = [], reads = [];
   let stateRead = 0;
-  const now = options.now || "2026-09-07T01:00:00Z";
+  let now = options.now || "2026-09-07T01:00:00Z";
   class Clock extends Date {
     constructor(...args) { super(...(args.length ? args : [now])); }
     static now() { return new Date(now).getTime(); }
@@ -20,7 +20,7 @@ function harness(options = {}) {
   const defaultState = { status: "not_submitted", submitted_at: null, salary_status: "not_submitted", projects: { status: "active" } };
   const supabase = { from(table) {
     const query = { table, mutation: null, values: null, filters: [] };
-    for (const method of ["select", "eq", "in", "not", "order", "gte", "lt", "limit"]) {
+    for (const method of ["select", "eq", "in", "not", "order", "gte", "gt", "lt", "limit"]) {
       query[method] = (...args) => { query.filters.push([method, ...args]); return query; };
     }
     for (const method of ["update", "insert"]) {
@@ -29,11 +29,15 @@ function harness(options = {}) {
     async function execute(single) {
       if (query.mutation) {
         writes.push({ table, ...query.values });
-        if (options.onWrite) options.onWrite(query, stateRead);
+        const result = options.onWrite?.(query, stateRead);
+        if (result) return result;
         return { data: { id: "log" }, error: options.writeError || null };
       }
       reads.push(table);
-      if (table === "discord_reminder_logs") return { data: options.existingLog || null, error: null };
+      if (table === "discord_reminder_logs") {
+        const data = options.logLookup ? options.logLookup(query.filters) : options.existingLog;
+        return { data: data || null, error: null };
+      }
       if (table === "project_teams" || table === "monthly_data_submissions") {
         if (options.readError) return { data: null, error: { message: "database unavailable" } };
         if (single) {
@@ -71,7 +75,7 @@ function harness(options = {}) {
     vm.runInNewContext(code, {
       exports, Buffer, Uint8Array, URL, Response, Request, Intl, Date: Clock,
       console: { error() {} },
-      process: { env: { NEXT_PUBLIC_SUPABASE_URL: "test", NEXT_PUBLIC_SUPABASE_ANON_KEY: "test", SUPABASE_SERVICE_ROLE_KEY: "test", ...options.env } },
+      process: { env: { NEXT_PUBLIC_SUPABASE_URL: "test", NEXT_PUBLIC_SUPABASE_ANON_KEY: "test", SUPABASE_SERVICE_ROLE_KEY: "test", CRON_SECRET: "cron-test", ...options.env } },
       fetch: async (url, init) => { requests.push({ url, ...init }); return { ok: true }; },
       require(name) {
         if (name in mocks) return mocks[name];
@@ -86,7 +90,11 @@ function harness(options = {}) {
     supabase, team, reminderType: "project_submission", itemId: "project", targetMonth: null,
     reminderKey: "before-1", content: "test message", dryRun: false, ...extra,
   });
-  return { load, sender, send, writes, reads, requests };
+  return { load, sender, send, supabase, writes, reads, requests, setNow: (value) => { now = value; } };
+}
+
+function cronRequest(params = "", authorization = "Bearer cron-test") {
+  return new Request(`https://example.invalid/api/cron/discord-reminders${params}`, { headers: { authorization } });
 }
 
 test("only explicit unsubmitted/draft/returned statuses are eligible", () => {
@@ -192,49 +200,173 @@ test("a stale return notification is suppressed after resubmission/approval", as
   }
 });
 
-test("Tokyo weekend skips both auto entrypoints while manual reminders remain available", async () => {
-  for (const now of ["2026-09-04T15:00:00Z", "2026-09-06T14:59:59Z"]) {
+test("automatic reminders only run on weekdays from 10:00 to 10:59 in Tokyo", async () => {
+  for (const [now, reason] of [
+    ["2026-09-05T10:10:00+09:00", "weekend"],
+    ["2026-09-06T10:10:00+09:00", "weekend"],
+    ["2026-09-07T00:00:00+09:00", "outside_sending_hours"],
+    ["2026-12-15T01:54:12+09:00", "outside_sending_hours"],
+    ["2026-12-15T09:59:59+09:00", "outside_sending_hours"],
+    ["2026-12-15T11:00:00+09:00", "outside_sending_hours"],
+    ["2026-12-15T21:38:13+09:00", "outside_sending_hours"],
+  ]) {
     const h = harness({ now });
     const route = h.load("src/app/api/cron/discord-reminders/route.ts");
-    for (const method of ["GET", "POST"]) {
-      const result = await route[method](new Request("https://example.invalid/api/cron/discord-reminders", { method }));
-      assert.equal((await result.json()).skipReason, "weekend");
-    }
+    const result = await route.GET(cronRequest());
+    assert.equal((await result.json()).skipReason, reason);
+    assert.equal(await h.send(), "skipped");
     assert.equal(h.reads.length, 0);
-    assert.equal(await h.send({ reminderKey: "manual-weekend", dryRun: true }), "wouldSend");
+    assert.equal(await h.send({ reminderKey: "manual-test" }), "sent");
+    assert.equal(h.requests.length, 1);
   }
-  const h = harness({ now: "2026-09-06T15:00:00Z" });
-  const result = await h.load("src/app/api/cron/discord-reminders/route.ts").GET(new Request("https://example.invalid/api/cron/discord-reminders?dryRun=1"));
-  assert.equal(result.status, 200);
-  assert.equal((await result.json()).skipReason, undefined);
+  for (const now of ["2026-09-07T10:00:00+09:00", "2026-12-15T10:59:59+09:00"]) {
+    const h = harness({ now });
+    assert.equal(await h.send(), "sent");
+  }
 });
 
-test("cron secret preserves same-origin authenticated admin nudges without exposing the secret", async () => {
-  for (const [method, source, origin, adminSession, authorization, expected] of [
-    ["POST", "admin_reviews", "https://example.invalid", { role: "admin" }, null, 200],
-    ["POST", "admin_reviews", "https://example.invalid", null, null, 401],
-    ["POST", "admin_reviews", "https://other.invalid", { role: "admin" }, null, 401],
-    ["GET", "admin_reviews", "https://example.invalid", { role: "admin" }, null, 401],
-    ["POST", "scheduled", "https://example.invalid", { role: "admin" }, null, 401],
-    ["GET", "scheduled", null, null, "Bearer cron-test", 200],
-    ["GET", "scheduled", null, null, "Bearer wrong", 401],
+test("no page-load nudge, no old POST endpoint and only authenticated cron GETs", async () => {
+  const page = fs.readFileSync(path.join(root, "src/app/admin/reviews/page.tsx"), "utf8");
+  assert.doesNotMatch(page, /AutoDiscordReminderNudge|api\/cron\/discord-reminders/);
+  const h = harness({ adminSession: { role: "admin" } });
+  const route = h.load("src/app/api/cron/discord-reminders/route.ts");
+  assert.equal(route.POST, undefined);
+  assert.equal((await route.GET(cronRequest("?source=admin_reviews"))).status, 401);
+  assert.equal((await route.GET(cronRequest("?secret=cron-test", ""))).status, 401);
+  assert.equal((await route.GET(cronRequest("", "Bearer wrong"))).status, 401);
+  const unconfigured = harness({ env: { CRON_SECRET: "" } });
+  assert.equal((await unconfigured.load("src/app/api/cron/discord-reminders/route.ts").GET(cronRequest())).status, 401);
+  assert.equal(h.reads.length, 0);
+  assert.equal(h.requests.length, 0);
+});
+
+test("24h after a return is an elapsed-time cutoff specific to each submission, not midnight", async () => {
+  const now = "2026-12-17T10:10:00+09:00";
+  for (const [reminderType, field] of [
+    ["monthly_data", "returned_at"],
+    ["monthly_salary_screenshot", "salary_returned_at"],
+    ["project_submission", "returned_at"],
   ]) {
-    const h = harness({ now: "2026-09-05T01:00:00Z", env: { CRON_SECRET: "cron-test" }, adminSession });
-    const headers = {};
-    if (origin) headers.origin = origin;
-    if (authorization) headers.authorization = authorization;
-    const request = new Request(`https://example.invalid/api/cron/discord-reminders?source=${source}`, { method, headers });
-    const result = await h.load("src/app/api/cron/discord-reminders/route.ts")[method](request);
-    assert.equal(result.status, expected);
+    const item = { reminderType, itemId: "2026-11", targetMonth: "2026-11" };
+    const state = { status: "returned", salary_status: "returned", projects: { status: "active" } };
+    const recent = { ...state, [field]: "2026-12-16T15:40:29+09:00" };
+    const h = harness({ now, states: [recent] });
+    assert.equal(await h.send(item), "skipped");
+    assert.equal(h.writes[0].skip_reason, "return_cooldown");
     assert.equal(h.requests.length, 0);
+    assert.equal(await h.send({ ...item, reminderKey: "manual-test" }), "sent");
+    assert.equal(await h.send({ ...item, reminderType: reminderType + "_returned" }), "sent");
+    assert.equal(h.requests.length, 2);
+
+    for (const [at, expected] of [["10:10:01", "skipped"], ["10:10:00", "sent"]]) {
+      const edge = harness({ now, states: [{ ...state, [field]: `2026-12-16T${at}+09:00` }] });
+      assert.equal(await edge.send(item), expected);
+    }
+    const race = harness({ now, states: [{ ...state, status: "draft", salary_status: "draft" }, recent] });
+    assert.equal(await race.send(item), "skipped");
+    assert.equal(race.writes.at(-1).skip_reason, "return_cooldown");
+    assert.equal(race.requests.length, 0);
   }
+  const h = harness({ now, states: [{ status: "returned", returned_at: "2026-12-16T15:40:29+09:00", salary_status: "draft" }] });
+  assert.equal(await h.send({ reminderType: "monthly_salary_screenshot", targetMonth: "2026-11" }), "sent");
+});
+
+test("withdrawn drafts with a cleared return timestamp still respect a recent notice", async () => {
+  const h = harness({ states: [{ status: "draft" }], logLookup: filters => {
+    const has = (op, col, value) => filters.some(([f, k, v]) => f === op && k === col && v === value);
+    if (has("eq", "reminder_type", "monthly_data_returned") && has("eq", "team_id", team.id) &&
+        has("eq", "item_id", "2026-08") && has("eq", "delivery_status", "sent") &&
+        has("gt", "sent_at", "2026-09-06T01:00:00.000Z")) return { id: "recent" };
+    return null;
+  } });
+  assert.equal(await h.send({ reminderType: "monthly_data", targetMonth: "2026-08", itemId: "2026-08" }), "skipped");
+  assert.equal(h.writes[0].skip_reason, "return_cooldown");
+  assert.equal(h.requests.length, 0);
+});
+
+test("return notices are immediate, once per submitted version, independent of the clock and type", async () => {
+  const row = {
+    id: "submission", target_month: "2026-08", teams: team,
+    status: "returned", salary_status: "returned", projects: { id: "project", status: "active" },
+    submitted_at: "2026-09-06T20:01:00+09:00", salary_submitted_at: "2026-09-06T20:02:00+09:00",
+    returned_at: "2026-09-06T20:03:00+09:00", salary_returned_at: "2026-09-06T20:03:00+09:00",
+  };
+  const sent = new Set();
+  const h = harness({
+    now: "2026-09-06T20:03:00+09:00", mocks: { "server-only": {} }, states: [row],
+    logLookup: filters => {
+      const key = filters.find(([, field]) => field === "reminder_key")?.[2];
+      const kind = filters.find(([, field]) => field === "reminder_type")?.[2];
+      return sent.has(kind + key) ? { id: "existing", delivery_status: "sent" } : null;
+    },
+    onWrite: ({ values }) => {
+      if (values.reminder_key) sent.add(values.reminder_type + values.reminder_key);
+    },
+  });
+  const { sendMonthlyReturnReminder, sendProjectReturnReminder } = h.load("src/lib/return-reminders.ts");
+  const monthly = reviewKind => sendMonthlyReturnReminder({ supabase: h.supabase, submissionId: row.id, reviewKind });
+  const project = () => sendProjectReturnReminder({ supabase: h.supabase, projectTeamId: row.id });
+  assert.equal(await monthly("monthly"), "sent");
+  assert.equal(await monthly("salary"), "sent");
+  assert.equal(await project(), "sent");
+  row.submitted_at = "2026-09-06T20:03:30+09:00";
+  h.setNow("2026-09-06T20:04:00+09:00");
+  assert.equal(await monthly("monthly"), "sent");
+  assert.equal(await monthly("salary"), "skipped");
+  assert.equal(await project(), "sent");
+  h.setNow("2026-09-06T21:01:00+09:00");
+  assert.equal(await monthly("monthly"), "skipped");
+  assert.equal(await project(), "skipped");
+  assert.equal(h.requests.length, 5);
+});
+
+test("late dispatch, same-day retries and competing claims do not double-send", async () => {
+  const late = harness({ onWrite: () => { late.setNow("2026-09-07T11:00:00+09:00"); } });
+  assert.equal(await late.send(), "skipped");
+  assert.equal(late.writes.at(-1).skip_reason, "outside_sending_hours");
+  assert.equal(late.requests.length, 0);
+  const alreadySent = harness({ logLookup: filters => filters.some(([op]) => op === "gte") ? { id: "earlier" } : null });
+  assert.equal(await alreadySent.send(), "skipped");
+  assert.equal(alreadySent.requests.length, 0);
+  const existing = { id: "old", delivery_status: "skipped", sent_at: "2026-09-07T00:59:59Z" };
+  const lostClaim = harness({
+    logLookup: filters => filters.some(([, column]) => column === "reminder_key") ? existing : null,
+    onWrite: query => {
+      for (const col of ["id", "delivery_status", "sent_at"]) {
+        assert.ok(query.filters.some(([op, k, v]) => op === "eq" && k === col && v === existing[col]));
+      }
+      return { data: null, error: null };
+    },
+  });
+  assert.equal(await lostClaim.send(), "skipped");
+  assert.equal(lostClaim.writes.length, 1);
+  assert.equal(lostClaim.requests.length, 0);
+  const collision = harness({ writeError: { code: "23505" } });
+  assert.equal(await collision.send(), "skipped");
+  assert.equal(collision.requests.length, 0);
+});
+
+test("scheduled cadence is still 7, 3, 1, due day and every overdue weekday", async () => {
+  const projects = Array.from({ length: 11 }, (_, day) => ({
+    id: String(day), title: "Test", status: "active", deadline_at: `2026-09-${String(5 + day).padStart(2, "0")}T23:59:00+09:00`,
+  }));
+  const h = harness({
+    tables: { teams: [team], projects },
+    assignments: projects.map(p => ({ project_id: p.id, team_id: team.id })),
+    mocks: { "@/lib/monthly-data": { buildMonthlyReminderSettings: () => [], isMonthlyReminderEligibleMonth: () => true } },
+  });
+  const result = await h.load("src/app/api/cron/discord-reminders/route.ts").GET(cronRequest());
+  assert.equal((await result.json()).sent, 6);
+  const claims = h.writes.filter(r => r.delivery_status === "sending");
+  assert.deepEqual(claims.map(r => r.item_id), ["0", "1", "2", "3", "5", "9"]);
+  assert.ok(claims.every(r => r.source === "scheduled" && r.reminder_key === "scheduled-2026-09-07"));
 });
 
 test("project assignment query failure stops the entire automatic batch", async () => {
   const h = harness({ readError: true, tables: {
     teams: [team], projects: [{ id: "project", title: "Test", status: "active", deadline_at: "2026-09-08T23:59:00+09:00" }],
   } });
-  const response = await h.load("src/app/api/cron/discord-reminders/route.ts").GET(new Request("https://example.invalid/api/cron/discord-reminders"));
+  const response = await h.load("src/app/api/cron/discord-reminders/route.ts").GET(cronRequest());
   assert.equal(response.status, 500);
   assert.match((await response.json()).error, /database unavailable/);
   assert.equal(h.requests.length, 0);

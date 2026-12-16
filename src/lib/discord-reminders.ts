@@ -30,7 +30,7 @@ export type DiscordReminderResult =
 const SENDING_LOG_TTL_MS = 5 * 60 * 1000;
 
 export type DiscordReminderContent = string | ((status: string) => string);
-export type DiscordReminderSource = "scheduled" | "admin_page_auto" | "manual" | "project_created" | "review_return";
+export type DiscordReminderSource = "scheduled" | "manual" | "project_created" | "review_return";
 
 export function buildSubmissionReminderMessage({
   team,
@@ -124,8 +124,7 @@ export async function sendDiscordReminderOnce({
   reminderKey,
   content,
   dryRun,
-  skipSameDaySentCheck = false,
-  source,
+  source = getReminderSource(reminderType, reminderKey),
 }: {
   supabase: SupabaseClient;
   team: DiscordReminderTeam;
@@ -135,7 +134,6 @@ export async function sendDiscordReminderOnce({
   reminderKey: string;
   content: DiscordReminderContent;
   dryRun: boolean;
-  skipSameDaySentCheck?: boolean;
   source?: DiscordReminderSource;
 }): Promise<DiscordReminderResult> {
   if (!team.discord_webhook_url) {
@@ -143,6 +141,9 @@ export async function sendDiscordReminderOnce({
   }
 
   const now = new Date();
+  const scheduled = source === "scheduled";
+  if (scheduled && getScheduledReminderSkipReason(now)) return "skipped";
+
   const { data: existing, error: existingError } = await supabase
     .from("discord_reminder_logs")
     .select("id, delivery_status, sent_at")
@@ -162,12 +163,12 @@ export async function sendDiscordReminderOnce({
 
   if (
     existing?.delivery_status === "sending" &&
-    isFreshSendingLog(existing.sent_at, now)
+    (scheduled || isFreshSendingLog(existing.sent_at, now))
   ) {
     return "skipped";
   }
 
-  if (!skipSameDaySentCheck) {
+  if (scheduled) {
     const { start, end } = getTokyoDayRange(now);
     const { data: sameDaySent, error: sameDaySentError } = await supabase
       .from("discord_reminder_logs")
@@ -190,7 +191,7 @@ export async function sendDiscordReminderOnce({
     }
   }
 
-  const readState = () => readReminderSubmissionState({ supabase, teamId: team.id, reminderType, itemId, targetMonth });
+  const readState = () => readReminderSubmissionState({ supabase, teamId: team.id, reminderType, itemId, targetMonth, scheduled });
   let state = await readState();
   let checkedAt = new Date().toISOString();
   const renderContent = () => typeof content === "function" ? content(state.status || "") : content;
@@ -208,16 +209,19 @@ export async function sendDiscordReminderOnce({
     delivery_status: state.outcome === "send" ? "sending" : state.outcome === "skip" ? "skipped" : "failed",
     error_message: state.outcome === "error" ? state.error || state.reason : null,
     sent_at: now.toISOString(),
-    source: source || getReminderSource(reminderType, reminderKey),
+    source,
     status_before_send: state.status,
     checked_at: checkedAt,
     skip_reason: state.outcome === "send" ? null : state.reason,
   };
+  // Claim a skipped/failed log only if another worker hasn't changed it.
   const reserveResult = existing
     ? await supabase
         .from("discord_reminder_logs")
         .update(reservePayload)
         .eq("id", existing.id)
+        .eq("delivery_status", existing.delivery_status)
+        .eq("sent_at", existing.sent_at)
         .select("id")
         .maybeSingle()
     : await supabase
@@ -231,17 +235,19 @@ export async function sendDiscordReminderOnce({
     return isUniqueConstraintError(reserveResult.error) ? "skipped" : "failed";
   }
 
-  const logId = existing?.id || reserveResult.data?.id;
-
-  if (!logId) {
-    return "failed";
-  }
+  const logId = reserveResult.data?.id;
+  if (!logId) return existing ? "skipped" : "failed";
 
   if (state.outcome !== "send") return state.outcome === "skip" ? "skipped" : "failed";
 
   // Approval may change while a batch is running or while reserving its delivery log.
   state = await readState();
-  checkedAt = new Date().toISOString();
+  const dispatchTime = new Date();
+  checkedAt = dispatchTime.toISOString();
+  const timeSkip = scheduled && getScheduledReminderSkipReason(dispatchTime);
+  if (timeSkip && state.outcome === "send") {
+    state = { ...state, outcome: "skip", reason: timeSkip };
+  }
   if (state.outcome !== "send") {
     const { error } = await supabase.from("discord_reminder_logs").update({
       delivery_status: state.outcome === "skip" ? "skipped" : "failed",
@@ -383,10 +389,11 @@ export function getTokyoDayDiff(from: Date, to: Date) {
   return toUtcDayNumber(to) - toUtcDayNumber(from);
 }
 
-export function isTokyoWeekend(date: Date) {
+export function getScheduledReminderSkipReason(date: Date) {
   const weekday = new Date(`${getTokyoDateKey(date)}T00:00:00Z`).getUTCDay();
-
-  return weekday === 0 || weekday === 6;
+  if (weekday === 0 || weekday === 6) return "weekend";
+  // JST is UTC+9 year-round. Allow the full 10:00-10:59 scheduling window.
+  return date.getUTCHours() === 1 ? null : "outside_sending_hours";
 }
 
 function toUtcDayNumber(date: Date) {
