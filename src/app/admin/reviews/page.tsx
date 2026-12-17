@@ -1,5 +1,7 @@
 import { createSupabaseServerClient } from "@/lib/supabase-server";
 import Link from "next/link";
+import { incentiveStartMonth } from "@/lib/incentive-score";
+import { ListVideo } from "lucide-react";
 import { redirect } from "next/navigation";
 import { formatDateTime } from "@/lib/date-format";
 import { parseClubActivityItems } from "@/lib/club-activities";
@@ -492,7 +494,18 @@ function MonthlyReviewCategory({
 
   return (
     <section className="rounded-xl border border-slate-700 bg-slate-900/50 p-3">
-      <CategoryHeader title={title} description={description} />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <CategoryHeader title={title} description={description} />
+        {reviewKind === "monthly" && (!selectedMonth || selectedMonth >= incentiveStartMonth) && (
+          <Link
+            href={`/admin/team-scores/videos${selectedMonth ? "?month=" + selectedMonth : ""}`}
+            target="_blank" rel="noreferrer" prefetch={false}
+            className="inline-flex items-center gap-2 rounded-md border border-sky-700 px-3 py-2 text-sm font-semibold text-sky-200 hover:bg-sky-950"
+          >
+            <ListVideo size={16} /> 指定视频核对表
+          </Link>
+        )}
+      </div>
       <CategoryStats grouped={grouped} />
       <div className="mt-3 space-y-2">
         <MonthlyReviewSection

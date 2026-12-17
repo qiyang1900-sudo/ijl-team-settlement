@@ -346,6 +346,130 @@ function renderScoreBoard(f) {
   }));
 }
 
+test("B displays excess and the actual award separately from manual changes and qualification", () => {
+  const f = fixture(1, "2026-11");
+  const inputs = f.reviews[0].inputs;
+  assert.equal(compute(f).teams[0].b.extra, 0);
+  Object.assign(inputs.overrides, { designatedLong: 6, designatedShort: 10 });
+  assert.equal(compute(f).teams[0].b.extra, 16);
+  const html = renderScoreBoard(f);
+  assert.match(html, /videos\?month=2026-11&amp;team=T0/);
+  assert.match(html, /超 2 条 × 5 = 10 分/);
+  assert.match(html, /超 2 条 × 3 = 6 分/);
+  assert.match(html, /实际计入 B \+16 分/);
+  inputs.overrides.designatedShort = 12;
+  assert.equal(compute(f).teams[0].b.extra, 20);
+  assert.match(renderScoreBoard(f), /22 分，封顶后 20 分/);
+  inputs.scores = { bExtra: 12 };
+  assert.match(renderScoreBoard(f), /实际计入 B \+12 分/);
+  inputs.scores.aYoutube = 0;
+  assert.match(renderScoreBoard(f), /A 未达标，不计分/);
+  assert.equal(api.designatedBreakdown({ designatedLong: null, designatedShort: 9 }).long.extra, null);
+});
+
+test("designated video table counts the same works as B; no private fields or unrelated claims", () => {
+  const f = automaticFixture();
+  const s = f.context.submissions[0];
+  const entries = s.content_entries;
+  const add = (id, url, extra = {}) => entries.push({ ...entries[0], id, url, ...extra });
+  add("long", "https://youtu.be/new", { accountId: "pt0", imageUrl: "PRIVATE" });
+  add("short", "https://youtube.com/shorts/new-short");
+  add("dup", "https://youtube.com/watch?v=new&feature=share");
+  add("other", "https://youtu.be/other", { claims: ["hot_video"] });
+  add("wrongMonth", "https://youtu.be/not-this-month", { publishedOn: "2026-09-15" });
+  add("missing", "https://youtu.be/not-member", { accountId: "absent" });
+  add("invalid", "javascript:alert(1)");
+  const { videos } = api.collectIncentiveWorks(f.context.month, content.parseMonthlyContent(entries), s.player_rows);
+  assert.equal(videos.length, 18);
+  assert.equal(videos.filter((row) => row.issue).length, 4);
+  assert.equal(videos.at(-1).url, "");
+  assert.doesNotMatch(JSON.stringify(videos), /PRIVATE|youtu\.be\/other|imageUrl|accountId/);
+  const team = compute(f).teams[0];
+  assert.equal(team.b.extra, 8);
+  assert.equal(videos.filter((row) => !row.issue && row.kind === "长视频").length, team.proposed.designatedLong);
+  assert.equal(videos.filter((row) => !row.issue && row.kind === "Shorts").length, team.proposed.designatedShort);
+  for (const status of ["submitted", "reviewing", "returned"]) {
+    s.status = status;
+    assert.equal(compute(f).teams[0].hasApprovedData, false);
+  }
+});
+
+test("video evidence keeps historic counted live links and marks duplicate links without exposing sheet ids", () => {
+  const read = (month, code) => api.collectIncentiveWorks(month, [], [],
+    legacyForMonth(month).filter((row) => row.team === code)).videos;
+  const sz = read("2026-09", "SZ");
+  assert.equal(sz.filter((row) => row.source === "旧表直播" && row.kind === "长视频" && !row.issue).length, 3);
+  const zeta = read("2026-07", "ZETA");
+  assert.equal(zeta.filter((row) => row.issue).length, 1);
+  assert.doesNotMatch(JSON.stringify(zeta), /fixture-ZETA/);
+  assert.equal(read("2026-10", "ZETA").length, 0);
+});
+
+test("video review page requires an admin and shows pending links without leaking player records", async () => {
+  const f = automaticFixture(2, "2026-11");
+  const [pending, draft] = f.context.submissions;
+  pending.status = "submitted";
+  pending.player_rows[1].salary = "private-salary";
+  pending.content_entries[0].imageUrl = "private-screenshot";
+  draft.status = "draft";
+  const db = {
+    from(table) {
+      const data = table === "teams" ? f.context.teams : f.context.submissions;
+      return {
+        select() { return this; },
+        order() { return { data }; },
+        eq(key, month) { assert.equal(key, "target_month"); assert.equal(month, "2026-11"); return this; },
+        in(key, statuses) { return { data: data.filter((row) => statuses.includes(row[key])) }; },
+      };
+    },
+  };
+  const months = compile("src/lib/month-options.ts", { "./monthly-data": monthly });
+  let admin = false;
+  const Table = compile("src/app/admin/team-scores/videos/VideoTable.tsx", {
+    react: React, "react/jsx-runtime": jsxRuntime, "lucide-react": icons, "@/lib/monthly-data": monthly,
+  }).default;
+  const Page = compile("src/app/admin/team-scores/videos/page.tsx", {
+    "react/jsx-runtime": jsxRuntime, "lucide-react": icons, "next/link": { default: "a" },
+    "next/navigation": { redirect: (path) => { throw new Error(path); } },
+    "@/lib/admin-auth": { getAdminSession: () => admin },
+    "@/lib/supabase-server": { createSupabaseServerClient: () => { assert.ok(admin); return db; } },
+    "@/lib/month-options": { ...months, getCurrentMonthValue: () => "2026-12" },
+    "@/lib/monthly-content": content, "@/lib/monthly-data": monthly,
+    "@/lib/legacy-designated": legacy, "@/lib/incentive-score": api,
+    "./VideoTable": { default: Table },
+  }).default;
+  const props = { searchParams: Promise.resolve({ team: "T0" }) };
+  await assert.rejects(Page(props), /admin\/login/);
+  admin = true;
+  const page = await Page(props);
+  const html = renderToStaticMarkup(page);
+  assert.match(html, /href="https:\/\/youtu.be\/t0-0"/);
+  assert.match(html, /长视频 4 · Shorts 8/);
+  assert.match(html, /待审核/);
+  assert.doesNotMatch(JSON.stringify(page), /private-salary|private-screenshot|player_rows|youtu\.be\/t1-/);
+});
+
+test("video Excel contains clickable links and text titles, not internal review data", async () => {
+  const { default: ExcelJS } = await import("exceljs");
+  const { videoWorkbook } = compile("src/app/admin/team-scores/videos/video-export.ts", {
+    exceljs: { default: ExcelJS },
+  });
+  const url = "https://youtu.be/clip?si=abc&time=4";
+  const data = await videoWorkbook("2026-11", [{
+    code: "T0", name: "Team 0", account: "Player", title: "=12+8", url, kind: "Shorts",
+    publishedOn: "2026-11-10", status: "private-status", issue: "private-issue",
+  }]);
+  const book = new ExcelJS.Workbook();
+  await book.xlsx.load(data);
+  const sheet = book.getWorksheet("2026-11");
+  assert.equal(sheet.rowCount, 2);
+  assert.equal(sheet.getCell("B2").value, "T0");
+  assert.equal(sheet.getCell("C2").value, "Team 0");
+  assert.equal(sheet.getCell("G2").value, "=12+8");
+  assert.equal(sheet.getCell("H2").hyperlink, url);
+  assert.doesNotMatch(JSON.stringify(sheet.getRow(2).values), /private-/);
+});
+
 test("scoreboard recognizes received review versions by timestamp rather than lexical format", () => {
   const { hasReceivedReviewVersion } = compileScoreBoard();
   const saved = "2026-11-11T01:00:00.123Z";

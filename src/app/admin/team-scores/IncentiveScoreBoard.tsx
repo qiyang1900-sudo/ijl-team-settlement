@@ -14,6 +14,7 @@ import {
   Check,
   Save,
   ChevronDown,
+  ListVideo,
   AlertCircle,
   SlidersHorizontal,
   RefreshCw,
@@ -21,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  designatedBreakdown,
   hasIncentiveCorrections,
   hasIncentiveRankingCorrections,
   incentiveFields,
@@ -225,6 +227,14 @@ export default function IncentiveScoreBoard({
               月数据已通过 {approved.length} 队 · A 达标{" "}
               {approved.filter((team) => team.eligible).length} 队
             </p>
+            <a
+              href={`/admin/team-scores/videos?month=${result.month}`}
+              target="_blank"
+              rel="noreferrer"
+              className={`${buttonStyle} border border-sky-700 text-sky-200 hover:bg-sky-950`}
+            >
+              <ListVideo size={17} /> 指定视频核对表
+            </a>
             <button
               type="button"
               className={`${buttonStyle} bg-slate-700 text-white`}
@@ -238,7 +248,7 @@ export default function IncentiveScoreBoard({
           </div>
         </div>
         <div className="mt-4 overflow-x-auto">
-          <table className="w-full min-w-[760px] text-left text-sm tabular-nums">
+          <table className="w-full min-w-[1020px] text-left text-sm tabular-nums">
             <thead className="bg-slate-800 text-slate-300">
               <tr>
                 {[
@@ -246,6 +256,7 @@ export default function IncentiveScoreBoard({
                   "战队",
                   "A / 60",
                   "B / 50",
+                  "指定视频超额（含在 B 内）",
                   "C",
                   "总分",
                   "前五名奖金",
@@ -267,6 +278,9 @@ export default function IncentiveScoreBoard({
                   <th className="px-3 py-3">{team.shortName}</th>
                   <td className="px-3 py-3">{number(team.a.score)}</td>
                   <td className="px-3 py-3">{number(team.b.score ?? 0)}</td>
+                  <td className="px-3 py-2">
+                    <VideoBonus team={team} month={result.month} />
+                  </td>
                   <td className="px-3 py-3">{number(team.c.score ?? 0)}</td>
                   <td className="px-3 py-3 font-bold">
                     {number(team.total ?? 0)}
@@ -303,6 +317,7 @@ export default function IncentiveScoreBoard({
         {result.teams.map((team) => (
           <TeamCard
             key={`${result.month}:${team.teamId}`}
+            month={result.month}
             team={team}
             review={reviews.find((review) => review.team_id === team.teamId)}
             stale={stale.some((row) => row.teamId === team.teamId)}
@@ -633,7 +648,51 @@ function sourceStatus(team: IncentiveTeamResult, key: IncentiveField) {
     : `未达标 · ${key === "bonusVideos" ? "0 奖金" : "0 分"}`;
 }
 
+function VideoBonus({ team, month, detail = false }: {
+  team: IncentiveTeamResult;
+  month: string;
+  detail?: boolean;
+}) {
+  const { long, short, cap, raw, score } = designatedBreakdown(team.values);
+  const corrected = long.count !== team.proposed.designatedLong ||
+    short.count !== team.proposed.designatedShort || (team.eligible && team.b.extra !== score);
+  const href = `/admin/team-scores/videos?month=${month}&team=${encodeURIComponent(team.shortName)}`;
+  const lines = [long, short].map(({ count, target, extra, rate, points }, i) => (
+    <span className="block" key={i}>
+      <span className="inline-block w-12">{i ? "Shorts" : "长视频"}</span>
+      {number(count)}/{target} · {" "}
+      {count === null ? "未采集" : extra ? (
+        <span className="font-semibold text-emerald-300">
+          超 {extra} 条{detail && ` × ${rate} = ${points} 分`}
+        </span>
+      ) : count === target ? "刚好达标" : `差 ${target - count} 条`}
+    </span>
+  ));
+  const actual = team.eligible ? `+${team.b.extra} 分` : "不计分";
+  if (detail) return (
+    <div className="mt-4 space-y-1 border-y border-slate-800 py-3 text-xs leading-5 text-slate-300 tabular-nums">
+      <a href={href} target="_blank" rel="noreferrer" className="text-sky-300 underline underline-offset-4">
+        核对 {team.shortName} 指定视频链接
+      </a>
+      {lines}
+      <p>长视频每超 1 条加 {long.rate} 分，Shorts 加 {short.rate} 分，合计上限 {cap} 分。</p>
+      <p>按数量计算 {raw} 分{raw > cap && `，封顶后 ${score} 分`} · {team.eligible ? "实际计入 B " : "A 未达标，"}{actual}</p>
+      {corrected && <p className="text-amber-200">人工修正前：长视频 {number(team.proposed.designatedLong)} 条，Shorts {number(team.proposed.designatedShort)} 条。</p>}
+    </div>
+  );
+  return (
+    <a href={href} target="_blank" rel="noreferrer" title={`查看 ${team.shortName} 指定视频链接`}
+      className="inline-flex items-center gap-4 whitespace-nowrap text-xs leading-5 text-sky-200 hover:underline">
+      <span>{lines}</span>
+      <span className="text-right font-semibold">{actual}
+        {corrected && <span className="block text-amber-200">已修正</span>}
+      </span>
+    </a>
+  );
+}
+
 function TeamCard({
+  month,
   team,
   review,
   stale,
@@ -641,6 +700,7 @@ function TeamCard({
   prizeEnabled,
   evidence,
 }: {
+  month: string;
   team: IncentiveTeamResult;
   review?: IncentiveReview;
   stale: boolean;
@@ -788,6 +848,7 @@ function TeamCard({
                   </p>
                 </>
               )}
+              {group === "B" && team.hasApprovedData && <VideoBonus team={team} month={month} detail />}
               <SourceTable team={team} group={group} />
               {group === "A" &&
                 team.hasApprovedData &&
