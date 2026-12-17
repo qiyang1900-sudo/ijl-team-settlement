@@ -2,6 +2,7 @@ import { createSupabaseServerClient } from "@/lib/supabase-server";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import NewProjectSubmitButton from "./NewProjectSubmitButton";
+import { templateTypeLabels } from "@/lib/project-labels";
 import {
   buildSubmissionReminderMessage,
   sendDiscordReminderOnce,
@@ -66,6 +67,7 @@ async function createProject(formData: FormData) {
   const title = String(formData.get("title") || "");
   const description = String(formData.get("description") || "");
   const templateType = String(formData.get("template_type") || "subsidy_report");
+  if (!Object.hasOwn(templateTypeLabels, templateType)) throw new Error("请选择有效的模板类型。");
   const deadlineAt = buildDeadlineAt(formData);
   const teamIds = formData.getAll("team_ids").map(String);
 
@@ -197,7 +199,7 @@ export default async function NewProjectPage() {
           </Link>
           <h1 className="mt-4 text-3xl font-bold">新建项目</h1>
           <p className="mt-2 text-slate-400">
-            创建结算/结案报告项目，并选择需要参与的战队。
+            创建请求书或结案报告项目，并选择需要参与的战队。
           </p>
         </div>
 
@@ -236,19 +238,18 @@ export default async function NewProjectPage() {
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-slate-300">
+              <label htmlFor="template_type" className="block text-sm font-medium text-slate-300">
                 模板类型
               </label>
               <select
+                id="template_type"
                 name="template_type"
                 defaultValue="subsidy_report"
                 className="mt-2 w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-white outline-none focus:border-white"
               >
-                <option value="subsidy_report">补助金结案报告</option>
-                <option value="transportation_report">交通费精算</option>
-                <option value="invoice_report">请款/发票相关</option>
-                <option value="prize_report">奖金相关</option>
-                <option value="other">其他</option>
+                {Object.entries(templateTypeLabels).map(([value, label]) => (
+                  <option key={value} value={value}>{label}</option>
+                ))}
               </select>
             </div>
 

@@ -2,11 +2,12 @@ import { createHash, randomUUID } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createSettlementDetailNote, normalizeTaxRate } from "./tax-rate";
 import { getInvoiceUploadUrl } from "./invoice-upload-links";
+import { isInvoiceOnlyProject } from "./project-labels";
 import { createReportScreenshotNote, getReportScreenshotOrder, getReportScreenshotRowNumber, REPORT_SCREENSHOT_FILE_CATEGORY } from "./report-screenshots";
 
 type DataRow = Record<string, unknown>;
 export type ProjectSubmissionState = {
-  project: DataRow & { id: string; team_id: string; status: string };
+  project: DataRow & { id: string; team_id: string; project_id: string; status: string; updated_at?: string | null; returned_at?: string | null };
   company: DataRow | null;
   summary: DataRow[];
   details: DataRow[];
@@ -35,6 +36,37 @@ function amount(value: FormDataEntryValue | null, label: string, fallback?: numb
   return number;
 }
 
+async function invoiceFolder(supabase: SupabaseClient, teamId: string) {
+  const { data, error } = await supabase.from("teams").select("name, short_name").eq("id", teamId).single();
+  if (error || !data) throw new Error("請求書フォルダを確認できません。");
+  const url = getInvoiceUploadUrl(data.short_name || data.name);
+  if (!url) throw new Error("請求書フォルダが設定されていません。");
+  return url;
+}
+
+async function submitInvoice(supabase: SupabaseClient, project: ProjectSubmissionState["project"], formData: FormData) {
+  if (formData.get("action_type") !== "submit" || formData.get("invoice_uploaded") !== "on")
+    throw new Error("請求書をアップロードし、完了のチェックを入れてください。");
+  if (!["not_submitted", "draft", "returned"].includes(project.status))
+    throw new Error("現在のステータスでは提出できません。");
+  await invoiceFolder(supabase, project.team_id);
+  // One conditional write records confirmation and review status together.
+  // The report RPC would require fictitious bank, summary and detail rows.
+  const now = new Date().toISOString();
+  const status = project.status === "returned" ? "resubmitted" : "submitted";
+  let update = supabase.from("project_teams")
+    .update({ status, submitted_at: now, updated_at: now, returned_at: null, return_reason: null, approved_at: null })
+    .eq("id", project.id).eq("project_id", project.project_id)
+    .eq("team_id", project.team_id).eq("status", project.status);
+  for (const key of ["updated_at", "returned_at"] as const) {
+    const value = project[key];
+    update = value == null ? update.is(key, null) : update.eq(key, value);
+  }
+  const { data, error } = await update.select("id,status").maybeSingle();
+  if (error) throw new Error(`請求書の提出に失敗しました。${error.message}`);
+  if (!data || data.status !== status) throw new Error("審査状況が更新されました。ページを開き直してご確認ください。");
+}
+
 export async function saveProjectSubmission({ supabase, storageClient, formData, teamId, projectTeamId }: {
   supabase: SupabaseClient; storageClient: SupabaseClient; formData: FormData; teamId: string; projectTeamId: string;
 }) {
@@ -44,6 +76,14 @@ export async function saveProjectSubmission({ supabase, storageClient, formData,
   if (!formData.get("base_revision") || formData.get("base_revision") !== projectSubmissionRevision(before)) throw new Error("他の画面で内容が更新されたか、入力画面が旧バージョンです。入力を控えてページを開き直してください。保存済みデータは変更していません。");
   const action = String(formData.get("action_type") || "draft");
   if (!["draft", "submit"].includes(action)) throw new Error("保存操作が不正です。");
+  const { data: project, error: projectError } = await supabase.from("projects")
+    .select("template_type").eq("id", before.project.project_id).single();
+  if (projectError || !project) throw new Error("提出形式を確認できません。ページを開き直してください。");
+  const redirectTo = `/team/projects/${encodeURIComponent(projectTeamId)}?result=${action}&teamId=${encodeURIComponent(teamId)}`;
+  if (isInvoiceOnlyProject(project.template_type)) {
+    await submitInvoice(supabase, before.project, formData);
+    return { status: "success" as const, message: "請求書を審査へ提出しました。", redirectTo };
+  }
   const summaryCount = amount(formData.get("summary_count"), "項目数");
   const detailCount = amount(formData.get("detail_count"), "明細数");
   if (!Number.isInteger(summaryCount) || summaryCount < 1 || summaryCount > 3 || !Number.isInteger(detailCount) || detailCount < 1 || detailCount > 7) throw new Error("明細の項目数が不正です。保存内容は変更していません。");
@@ -88,13 +128,7 @@ export async function saveProjectSubmission({ supabase, storageClient, formData,
       newFiles.push({ file_name: file.name, file_url: data.publicUrl, storage_path: storagePath, mime_type: file.type, note: createReportScreenshotNote(rowNumber, order + fileIndex + 1) });
     }
   }
-  let invoiceUrl = null;
-  if (formData.get("invoice_uploaded") === "on") {
-    const { data, error } = await supabase.from("teams").select("name, short_name").eq("id", teamId).single();
-    if (error) throw new Error(`請求書フォルダを確認できません。${error.message}`);
-    invoiceUrl = getInvoiceUploadUrl(data.short_name || data.name);
-    if (!invoiceUrl) throw new Error("請求書フォルダが設定されていません。");
-  }
+  const invoiceUrl = formData.get("invoice_uploaded") === "on" ? await invoiceFolder(supabase, teamId) : null;
   const { data, error } = await supabase.rpc("save_project_submission_atomic", {
     p_id: projectTeamId, p_team_id: teamId, p_before: before,
     p_payload: { action, summary, details, reports, remove_file_ids: removeIds, new_files: newFiles, invoice_url: invoiceUrl,
@@ -102,5 +136,5 @@ export async function saveProjectSubmission({ supabase, storageClient, formData,
   });
   if (error) throw new Error(`保存を完了できませんでした。${error.message}`);
   if (!data?.project || data.details?.length !== detailCount || data.reports?.length !== detailCount) throw new Error("保存結果を確認できませんでした。入力を保持したまま、別のタブで保存状況を確認してください。");
-  return { status: "success" as const, message: action === "submit" ? "審査へ提出しました。" : "下書きを保存しました。", redirectTo: `/team/projects/${encodeURIComponent(projectTeamId)}?result=${action}&teamId=${encodeURIComponent(teamId)}` };
+  return { status: "success" as const, message: action === "submit" ? "審査へ提出しました。" : "下書きを保存しました。", redirectTo };
 }

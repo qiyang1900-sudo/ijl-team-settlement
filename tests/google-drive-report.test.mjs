@@ -43,11 +43,11 @@ function harness(options = {}) {
         }
         return { data: null, error: null };
       }
-      if (table === "projects") return { data: options.missingProject ? null : { id: "project" }, error: null };
+      if (table === "projects") return { data: options.missingProject ? null : { id: "project", template_type: options.template }, error: null };
       if (table === "project_teams") {
         if (!single) return { data: options.projectTeams || [], error: options.teamsReadError ? { message: "read failed" } : null };
         contextReads++;
-        return { data: { id: projectTeamId, status: contextReads > 1 && options.nextStatus ? options.nextStatus : options.status || "approved", projects: { id: contextReads > 1 && options.nextProject ? options.nextProject : "project", title: "Project" }, teams: { short_name: options.team || "AWG" } }, error: null };
+        return { data: { id: projectTeamId, status: contextReads > 1 && options.nextStatus ? options.nextStatus : options.status || "approved", projects: { id: contextReads > 1 && options.nextProject ? options.nextProject : "project", title: "Project", template_type: options.template }, teams: { short_name: options.team || "AWG" } }, error: null };
       }
       if (table === "project_report_drive_exports") return { data: record, error: options.recordReadError ? { message: "missing table" } : null };
       return { data: options.tables?.[table] ?? (single ? null : []), error: options.dataReadError ? { message: "failed" } : null };
@@ -121,6 +121,16 @@ function harness(options = {}) {
     new Request("https://website.test/api/admin/projects/project/drive-export-targets"), { params: Promise.resolve({ projectId: "project" }) });
   return { load, post, targets, requests, writes, queries, supabase };
 }
+
+test("invoice-only projects block report generation and batch drive export even after approval", async () => {
+  const h = harness({ template: "content_incentive" });
+  assert.equal((await h.targets()).status, 409);
+  const api = h.load("src/lib/project-report-export.ts");
+  await assert.rejects(api.getApprovedReportContext(h.supabase, projectTeamId), /无结案报告/);
+  assert.equal((await h.post()).status, 409);
+  assert.equal(h.requests.length, 0);
+  assert.equal(h.writes.length, 0);
+});
 
 test("all eight teams map to the supplied folders and unknown teams fail closed", () => {
   const h = harness();

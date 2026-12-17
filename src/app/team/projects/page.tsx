@@ -3,6 +3,7 @@ import Link from "next/link";
 import { formatDateTime } from "@/lib/date-format";
 import { getStatusTone, getTeamStatusLabel } from "@/lib/status-labels";
 import { requireTeamAccess } from "@/lib/team-auth";
+import { isInvoiceOnlyProject } from "@/lib/project-labels";
 
 export const dynamic = "force-dynamic";
 
@@ -14,6 +15,7 @@ type TeamProjectRow = {
     id: string | null;
     title: string | null;
     description: string | null;
+    template_type: string | null;
     deadline_at: string | null;
   } | null;
 };
@@ -133,6 +135,9 @@ export default async function TeamProjectsPage({
                     <h2 className="text-lg font-bold text-slate-950">
                       {row.projects?.title || "-"}
                     </h2>
+                    {isInvoiceOnlyProject(row.projects?.template_type) && (
+                      <p className="mt-1 text-sm font-semibold text-emerald-700">コンテンツ奨励 · 請求書のみ</p>
+                    )}
                     <p className="mt-2 line-clamp-5 whitespace-pre-wrap break-words text-sm leading-7 text-slate-600">
                       {row.projects?.description || "-"}
                     </p>
@@ -167,7 +172,7 @@ export default async function TeamProjectsPage({
                         href={`/team/projects/${row.id}?teamId=${teamId}`}
                         className="mt-2 inline-flex whitespace-nowrap font-medium text-emerald-700 underline hover:text-emerald-600"
                       >
-                        入力 / 確認
+                        {isInvoiceOnlyProject(row.projects?.template_type) ? "請求書の提出 / 確認" : "入力 / 確認"}
                       </Link>
                     </div>
                   </div>

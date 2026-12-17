@@ -15,7 +15,8 @@ import {
 import { sendProjectReturnReminder } from "@/lib/return-reminders";
 import ImagePreview from "./ImagePreview";
 import ReportExportButtons from "./ReportExportButtons";
-import { getInvoiceUploadFolderId } from "@/lib/invoice-upload-links";
+import { getInvoiceUploadFolderId, getInvoiceUploadUrl } from "@/lib/invoice-upload-links";
+import { hasConfirmedInvoice, isInvoiceOnlyProject } from "@/lib/project-labels";
 
 type ProjectInfo = {
   id?: string | null;
@@ -218,31 +219,35 @@ export default async function AdminSubmissionDetailPage({
     .eq("id", projectTeamId)
     .single();
 
-  const { data: companyInfo } = await supabase
+  const safeProjectTeam = projectTeam as unknown as ProjectTeamDetail;
+  const project = normalizeRelation(safeProjectTeam?.projects);
+  const team = normalizeRelation(safeProjectTeam?.teams);
+  const invoiceOnly = isInvoiceOnlyProject(project?.template_type);
+  const { data: companyInfo } = invoiceOnly ? { data: null } : await supabase
     .from("submission_company_info")
     .select("*")
     .eq("project_team_id", projectTeamId)
     .maybeSingle();
 
-  const { data: summaryRows } = await supabase
+  const { data: summaryRows } = invoiceOnly ? { data: [] } : await supabase
     .from("settlement_summary_rows")
     .select("*")
     .eq("project_team_id", projectTeamId)
     .order("row_number", { ascending: true });
 
-  const { data: detailRows } = await supabase
+  const { data: detailRows } = invoiceOnly ? { data: [] } : await supabase
     .from("settlement_detail_rows")
     .select("*")
     .eq("project_team_id", projectTeamId)
     .order("row_number", { ascending: true });
 
-  const { data: reportRows } = await supabase
+  const { data: reportRows } = invoiceOnly ? { data: [] } : await supabase
     .from("report_rows")
     .select("*")
     .eq("project_team_id", projectTeamId)
     .order("row_number", { ascending: true });
 
-  const { data: files } = await supabase
+  const { data: files } = invoiceOnly ? { data: [] } : await supabase
     .from("submission_files")
     .select("*")
     .eq("project_team_id", projectTeamId)
@@ -301,9 +306,12 @@ export default async function AdminSubmissionDetailPage({
     );
   }
 
-  const safeProjectTeam = projectTeam as unknown as ProjectTeamDetail;
-  const project = normalizeRelation(safeProjectTeam.projects);
-  const team = normalizeRelation(safeProjectTeam.teams);
+  const invoiceConfirmed = invoiceOnly
+    ? hasConfirmedInvoice(safeProjectTeam.status, safeProjectTeam.submitted_at)
+    : Boolean(invoiceFile);
+  const invoiceUrl = invoiceOnly
+    ? getInvoiceUploadUrl(team?.short_name || team?.name)
+    : invoiceFile?.file_url;
   const reportSubtotal =
     safeReportRows.reduce((sum, row) => {
       const amount = Number(row?.amount || 0);
@@ -327,7 +335,9 @@ export default async function AdminSubmissionDetailPage({
 
           <h1 className="mt-4 text-3xl font-bold">提交详情</h1>
 
-          {isApprovedLike(safeProjectTeam.status) ? (
+          {invoiceOnly ? (
+            <p className="mt-4 text-sm text-sky-300">内容激励 · 仅请求书</p>
+          ) : isApprovedLike(safeProjectTeam.status) ? (
             <ReportExportButtons
               projectTeamId={projectTeamId}
               folderId={getInvoiceUploadFolderId(team?.short_name || team?.name)}
@@ -377,12 +387,13 @@ export default async function AdminSubmissionDetailPage({
             <div className="rounded-xl border border-slate-700 bg-slate-900 p-4">
               <p className="text-sm text-slate-500">请求书</p>
               <p className="mt-2 font-semibold">
-                {invoiceFile ? "已上传" : "未确认"}
+                {invoiceConfirmed ? (invoiceOnly ? "战队已确认上传" : "已上传") : "未确认"}
               </p>
-              {invoiceFile?.file_url ? (
+              {invoiceUrl ? (
                 <a
-                  href={invoiceFile.file_url}
+                  href={invoiceUrl}
                   target="_blank"
+                  rel="noreferrer"
                   className="mt-2 inline-block text-sm text-sky-300 underline"
                 >
                   打开文件夹
@@ -401,7 +412,7 @@ export default async function AdminSubmissionDetailPage({
           ) : null}
         </div>
 
-        <section className="mt-6 rounded-2xl border border-slate-700 bg-slate-900 p-6">
+        {(!invoiceOnly || invoiceConfirmed) && <section className="mt-6 rounded-2xl border border-slate-700 bg-slate-900 p-6">
           <h2 className="text-2xl font-bold">审核操作</h2>
 
           <div className="mt-5 grid gap-6 md:grid-cols-2">
@@ -416,7 +427,7 @@ export default async function AdminSubmissionDetailPage({
               />
 
               <p className="text-sm text-slate-400">
-                确认资料没有问题后，可以点击审核通过。
+                {invoiceOnly ? "请在战队文件夹中核对本项目的请求书。" : "确认资料没有问题后，可以点击审核通过。"}
               </p>
 
               <button
@@ -444,7 +455,7 @@ export default async function AdminSubmissionDetailPage({
               <textarea
                 name="return_reason"
                 rows={5}
-                placeholder="例：截图中无法确认对应选手的出演情况，请补充后再次提交。"
+                placeholder={invoiceOnly ? "例：請求書の対象月をご確認のうえ、再提出をお願いいたします。" : "例：截图中无法确认对应选手的出演情况，请补充后再次提交。"}
                 className="mt-2 w-full rounded-xl border border-slate-700 bg-slate-900 px-4 py-3 text-white outline-none focus:border-white"
               />
 
@@ -456,8 +467,9 @@ export default async function AdminSubmissionDetailPage({
               </button>
             </form>
           </div>
-        </section>
+        </section>}
 
+        {!invoiceOnly && <>
         <section className="mt-6 rounded-2xl border border-slate-700 bg-slate-900 p-6">
           <h2 className="text-2xl font-bold">合同/账户信息</h2>
 
@@ -636,6 +648,7 @@ export default async function AdminSubmissionDetailPage({
             <AmountInfo label="合计" value={reportTotal} highlight />
           </div>
         </section>
+        </>}
 
         <section className="mt-6 rounded-2xl border border-slate-700 bg-slate-900 p-6">
           <h2 className="text-2xl font-bold">审核记录</h2>

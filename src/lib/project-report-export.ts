@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { isApprovedLike } from "@/lib/status-labels";
+import { isInvoiceOnlyProject } from "@/lib/project-labels";
 import { SETTLEMENT_REPORT_TEMPLATE_BASE64 } from "@/lib/settlement-report-template";
 import {
   calculateTaxAmount,
@@ -76,6 +77,9 @@ export async function getApprovedReportContext(supabase: SupabaseClient, project
   }
 
   const project = normalizeRelation(projectTeam.projects as unknown as Row | Row[] | null);
+  if (isInvoiceOnlyProject(project?.template_type)) {
+    throw new ReportExportError("内容激励仅收取请求书，无结案报告可导出。", 409);
+  }
   const team = normalizeRelation(projectTeam.teams as unknown as Row | Row[] | null);
   const fileName = `${safeFilePart(String(team?.short_name || team?.name || "team"))}_${safeFilePart(
     String(project?.title || "project")
