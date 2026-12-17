@@ -305,6 +305,124 @@ function tiktokGrowth(
   return comparable ? count : null;
 }
 
+export function designatedBreakdown(
+  values: Pick<IncentiveValues, "designatedLong" | "designatedShort">,
+) {
+  const part = (count: number | null, target: number, rate: number) => {
+    const extra = count === null ? null : Math.max(0, count - target);
+    return { count, target, extra, rate, points: (extra ?? 0) * rate };
+  };
+  const long = part(values.designatedLong, incentiveFields.designatedLong.target, 5);
+  const short = part(values.designatedShort, incentiveFields.designatedShort.target, 3);
+  const raw = long.points + short.points;
+  const cap = incentiveScoreFields.bExtra.max;
+  return { long, short, raw, cap, score: Math.min(cap, raw) };
+}
+
+export type DesignatedVideo = {
+  kind: "长视频" | "Shorts" | "其他";
+  account: string;
+  title: string;
+  url: string;
+  publishedOn: string;
+  source: "网站" | "旧表" | "旧表直播";
+  issue: string;
+};
+
+// Check all claims in submission order, including popular works that may
+// share a URL with a designated entry. Only videos is safe for the link list.
+export function collectIncentiveWorks(
+  month: string,
+  content: ReturnType<typeof parseMonthlyContent>,
+  rows: MonthlyPlayerRow[],
+  legacySources: LegacyDesignatedSource[] = [],
+) {
+  const members = rows.filter(isMember);
+  const workKeys = new Set<string>();
+  const designatedKeys = new Set<string>();
+  const videos: DesignatedVideo[] = [];
+  const details: string[] = [];
+  let long = 0, short = 0, longEvent = 0, shortEvent = 0;
+  const checked = content.map((work) => {
+    const key = contentWorkKey(work.url);
+    const owner = members.find((row) => [row.playerId, row.id].includes(work.accountId));
+    const official = work.accountId === "official";
+    let issue = "";
+    if (!key || workKeys.has(key)) {
+      issue = "链接重复或无效";
+    } else {
+      workKeys.add(key);
+      if ((!official && !owner) || !work.publishedOn.startsWith(month + "-"))
+        issue = "投稿者或月份不符合本月名单";
+    }
+    if (work.claims.includes("designated")) {
+      const kind = work.platform === "youtube" ? "长视频"
+        : work.platform === "youtube_short" ? "Shorts" : "其他";
+      videos.push({
+        kind,
+        account: work.accountName || (official ? "官方" : owner?.playerName || ""),
+        title: work.title,
+        url: key ? work.url : "",
+        publishedOn: work.publishedOn,
+        source: "网站",
+        issue: issue || (kind === "其他" ? "非指定视频类型" : ""),
+      });
+      if (!issue && key && kind !== "其他") {
+        designatedKeys.add(key);
+        if (kind === "长视频") {
+          long++;
+          if (work.topic === "game_event") longEvent++;
+        } else {
+          short++;
+          if (work.topic === "game_event") shortEvent++;
+        }
+      }
+    }
+    return { work, issue };
+  });
+  let hasLegacyDesignated = false;
+  if (/^2026-0[789]$/.test(month) && legacySources.length) {
+    for (const source of legacySources) {
+      for (const work of source.entries) {
+        if (work.month !== month) {
+          if (work.month === null)
+            details.push(`旧表待确认：${source.sheetName} 第 ${work.row} 行「${work.title}」未填写月份，本次未新增计入。`);
+          continue;
+        }
+        const key = contentWorkKey(work.url);
+        const isShort = work.platform === "youtube_short";
+        const isLong = work.platform === "youtube" ||
+          (work.platform === "youtube_live" && work.countAsLong === true);
+        const issue = !key ? "链接无效" : !isShort && !isLong ? "非指定视频类型"
+          : designatedKeys.has(key) ? "链接重复" : "";
+        videos.push({
+          kind: isShort ? "Shorts" : isLong ? "长视频" : "其他",
+          account: "",
+          title: work.title,
+          url: key ? work.url : "",
+          publishedOn: work.publishedOn,
+          source: work.platform === "youtube_live" ? "旧表直播" : "旧表",
+          issue,
+        });
+        if (!key || (!isShort && !isLong)) continue;
+        hasLegacyDesignated = true;
+        if (designatedKeys.has(key)) {
+          details.push(`旧表指定视频去重：第 ${work.row} 行「${work.title}」与已有链接重复，仅计一次。`);
+          continue;
+        }
+        designatedKeys.add(key);
+        if (isShort) short++;
+        else long++;
+        details.push(`旧表指定${isShort ? "Shorts" : "长视频"}：${source.sheetName} 第 ${work.row} 行 · ${work.title} · ${work.publishedOn}${work.platform === "youtube_live" ? "（管理员确认直播计入指定长视频）" : ""}`);
+      }
+    }
+    details.push(hasLegacyDesignated
+      ? `指定视频按网站记录与旧表链接去重合并：长视频 ${long} 条，Shorts ${short} 条。`
+      : "旧表暂无可确定为本月的指定视频，未替换网站已有记录。");
+  }
+  return { videos, checked, long, short, longEvent, shortEvent, hasLegacyDesignated, details };
+}
+
 export function proposeIncentiveValues(
   team: TeamScoreTeam,
   context: IncentiveContext,
@@ -406,17 +524,15 @@ export function proposeIncentiveValues(
   const activities = parseClubActivityItems({
     link: submission?.club_activity_link,
   });
-  const workKeys = new Set<string>();
-  const designatedKeys = new Set<string>();
+  const sources = submission && /^2026-0[789]$/.test(context.month)
+    ? (context.designatedSources ?? []).filter((source) => teamKey(source.team) === teamKey(team.short_name))
+    : [];
+  const works = collectIncentiveWorks(context.month, content, rows, sources);
+  const { long, short, longEvent, shortEvent, hasLegacyDesignated } = works;
   const hotShortAccounts = new Set<string>();
   const hotXAccounts = new Set<string>();
-  let long = 0,
-    short = 0,
-    longEvent = 0,
-    shortEvent = 0,
-    hotVideos = 0,
-    bonusVideos = 0;
-  for (const work of content) {
+  let hotVideos = 0, bonusVideos = 0;
+  for (const { work, issue } of works.checked) {
     const noteWork = (message: string, claims = work.claims) => {
       for (const [field, claim] of Object.entries(claimFields)) {
         if (claims.some((value) => value === claim))
@@ -427,17 +543,8 @@ export function proposeIncentiveValues(
           });
       }
     };
-    const key = contentWorkKey(work.url);
-    if (!key || workKeys.has(key)) {
-      noteWork("链接重复或无效");
-      continue;
-    }
-    workKeys.add(key);
-    const ownerExists =
-      work.accountId === "official" ||
-      members.some((row) => [row.playerId, row.id].includes(work.accountId));
-    if (!ownerExists || !work.publishedOn.startsWith(`${context.month}-`)) {
-      noteWork("投稿者或月份不符合本月名单");
+    if (issue) {
+      noteWork(issue);
       continue;
     }
     const views = incentiveNumber(work.views),
@@ -460,17 +567,6 @@ export function proposeIncentiveValues(
       details.push(
         `D 追加奖励排除官方账号作品：${work.title}。C 官方热门视频仍按原规则计算。`,
       );
-    if (work.claims.includes("designated")) {
-      if (["youtube", "youtube_short"].includes(work.platform)) designatedKeys.add(key);
-      if (work.platform === "youtube") {
-        long++;
-        if (work.topic === "game_event") longEvent++;
-      }
-      if (work.platform === "youtube_short") {
-        short++;
-        if (work.topic === "game_event") shortEvent++;
-      }
-    }
     if (
       work.claims.includes("hot_short") &&
       ["youtube_short", "tiktok"].includes(work.platform) &&
@@ -506,39 +602,7 @@ export function proposeIncentiveValues(
       `${work.accountName || work.accountId} · ${work.title} · ${work.platform} · 播放 ${views ?? "未填"} / 点赞 ${likes ?? "未填"}`,
     );
   }
-  const legacySources = /^2026-0[789]$/.test(context.month)
-    ? (context.designatedSources ?? []).filter((source) => teamKey(source.team) === teamKey(team.short_name))
-    : [];
-  let hasLegacyDesignated = false;
-  if (submission) {
-    for (const source of legacySources) {
-      for (const work of source.entries) {
-        if (work.month !== context.month) {
-          if (work.month === null)
-            details.push(`旧表待确认：${source.sheetName} 第 ${work.row} 行「${work.title}」未填写月份，本次未新增计入。`);
-          continue;
-        }
-        const key = contentWorkKey(work.url);
-        const isShort = work.platform === "youtube_short";
-        const isLong = work.platform === "youtube" ||
-          (work.platform === "youtube_live" && work.countAsLong === true);
-        if (!key || (!isShort && !isLong)) continue;
-        hasLegacyDesignated = true;
-        if (designatedKeys.has(key)) {
-          details.push(`旧表指定视频去重：第 ${work.row} 行「${work.title}」与已有链接重复，仅计一次。`);
-          continue;
-        }
-        designatedKeys.add(key);
-        if (isShort) short++;
-        else long++;
-        details.push(`旧表指定${isShort ? "Shorts" : "长视频"}：${source.sheetName} 第 ${work.row} 行 · ${work.title} · ${work.publishedOn}${work.platform === "youtube_live" ? "（管理员确认直播计入指定长视频）" : ""}`);
-      }
-    }
-    if (legacySources.length)
-      details.push(hasLegacyDesignated
-        ? `指定视频按网站记录与旧表链接去重合并：长视频 ${long} 条，Shorts ${short} 条。`
-        : "旧表暂无可确定为本月的指定视频，未替换网站已有记录。");
-  }
+  details.push(...works.details);
   const knownDesignated = knownClaims || hasLegacyDesignated;
   let online = 0,
     offline = 0,
@@ -1020,11 +1084,7 @@ export function buildIncentiveMonth(
     team.b.youtube =
       5 * (hit("officialViews") + hit("memberViews") + hit("videoPosts"));
     team.b.shorts = shortHits === 3 ? 10 : shortHits * 3;
-    team.b.extra = Math.min(
-      20,
-      Math.max(0, (team.values.designatedLong ?? 0) - 4) * 5 +
-        Math.max(0, (team.values.designatedShort ?? 0) - 8) * 3,
-    );
+    team.b.extra = designatedBreakdown(team.values).score;
     Object.assign(team.automaticScores, {
       bX: team.b.x,
       bYoutube: team.b.youtube,
