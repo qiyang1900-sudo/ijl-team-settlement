@@ -1,6 +1,7 @@
 import { createSupabaseServerClient } from "@/lib/supabase-server";
 import Link from "next/link";
 import { incentiveStartMonth } from "@/lib/incentive-score";
+import { isInvoiceOnlyProject } from "@/lib/project-labels";
 import { ListVideo } from "lucide-react";
 import { redirect } from "next/navigation";
 import { formatDateTime } from "@/lib/date-format";
@@ -48,6 +49,7 @@ type ReviewRowData = {
   projects: {
     id: string;
     title: string | null;
+    template_type: string | null;
     description: string | null;
     deadline_at: string | null;
   } | null;
@@ -183,6 +185,7 @@ export default async function AdminReviewsPage({
           projects (
             id,
             title,
+            template_type,
             description,
             deadline_at
           ),
@@ -1173,7 +1176,9 @@ function ReviewRow({ row }: { row: ReviewRowData }) {
         </div>
 
         <div className="min-w-0">
-          <p className="text-xs text-slate-500">项目</p>
+          <p className="text-xs text-slate-400">
+            {isInvoiceOnlyProject(project?.template_type) ? "内容激励 · 仅请求书" : "项目"}
+          </p>
           <p className="mt-1 truncate text-sm font-semibold">
             {project?.title || "-"}
           </p>

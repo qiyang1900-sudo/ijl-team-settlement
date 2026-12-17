@@ -4,6 +4,7 @@ import { formatDateTime } from "@/lib/date-format";
 import {
   getProjectStatusLabel,
   getTemplateTypeLabel,
+  isInvoiceOnlyProject,
 } from "@/lib/project-labels";
 import { getAdminStatusLabel, getStatusTone, isApprovedLike } from "@/lib/status-labels";
 import ReminderButton from "../../reviews/ReminderButton";
@@ -126,7 +127,7 @@ export default async function ProjectDetailPage({
           )}
         </div>
 
-        {!projectError && !teamsError && project ? <ProjectDriveExport
+        {!projectError && !teamsError && project && !isInvoiceOnlyProject(project.template_type) ? <ProjectDriveExport
           projectId={projectId}
           approvedCount={safeProjectTeams.filter((row) => isApprovedLike(row.status)).length}
           config={{ clientId: process.env.GOOGLE_DRIVE_CLIENT_ID || "", apiKey: process.env.GOOGLE_PICKER_API_KEY || "", appId: process.env.GOOGLE_CLOUD_PROJECT_NUMBER || "" }}

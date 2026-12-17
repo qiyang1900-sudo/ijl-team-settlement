@@ -71,6 +71,7 @@ export default function SubmissionForm({
   detailRows,
   reportRows,
   screenshotFiles,
+  invoiceOnly,
   invoiceUploadUrl,
   invoiceConfirmed,
 }: {
@@ -85,6 +86,7 @@ export default function SubmissionForm({
   detailRows: SourceDetailRow[];
   reportRows: SourceReportRow[];
   screenshotFiles: ScreenshotFile[];
+  invoiceOnly: boolean;
   invoiceUploadUrl: string;
   invoiceConfirmed: boolean;
 }) {
@@ -363,9 +365,10 @@ export default function SubmissionForm({
       <input type="hidden" name="team_id" value={teamId} />
       <input type="hidden" name="current_status" value={currentStatus} />
       <input type="hidden" name="base_revision" value={baseRevision} />
+      <fieldset disabled={saving || locked} className="contents">
+      {!invoiceOnly && <>
       <input type="hidden" name="summary_count" value={summaries.length} />
       <input type="hidden" name="detail_count" value={details.length} />
-      <fieldset disabled={saving || locked} className="contents">
 
       <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
         <h2 className="text-lg font-bold">① 契約・口座情報</h2>
@@ -810,11 +813,12 @@ export default function SubmissionForm({
         ) : null}
       </section>
 
+      </>}
       <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
-        <h2 className="text-lg font-bold">⑤ 請求書</h2>
-        <p className="mt-1 text-xs text-slate-500">
+        <h2 className="text-lg font-bold">{invoiceOnly ? "請求書" : "⑤ 請求書"}</h2>
+        {!locked && <p className="mt-1 text-xs text-slate-500">
           請求書は指定フォルダへアップロードし、完了後にチェックしてください。
-        </p>
+        </p>}
 
         {invoiceUploadUrl ? (
           <div className="mt-4 flex flex-col gap-4 rounded-lg border border-slate-200 bg-slate-50 p-4 md:flex-row md:items-center md:justify-between">
@@ -831,6 +835,7 @@ export default function SubmissionForm({
               <input
                 type="checkbox"
                 name="invoice_uploaded"
+                required={invoiceOnly}
                 className="h-4 w-4"
                 defaultChecked={invoiceConfirmed}
               />
@@ -845,7 +850,7 @@ export default function SubmissionForm({
       </section>
 
       {saveError ? <p role="alert" className="rounded-md border border-rose-300 bg-rose-50 p-3 text-rose-800">{saveError}</p> : null}
-      {!locked ? <SubmitButtons saving={saving} /> : null}
+      {!locked && (!invoiceOnly || invoiceUploadUrl) ? <SubmitButtons saving={saving} invoiceOnly={invoiceOnly} /> : null}
       </fieldset>
     </form>
   );

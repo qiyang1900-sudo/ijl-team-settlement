@@ -1,5 +1,6 @@
 import { createSupabaseServerClient } from "@/lib/supabase-server";
 import { getInvoiceUploadUrl } from "@/lib/invoice-upload-links";
+import { hasConfirmedInvoice, isInvoiceOnlyProject } from "@/lib/project-labels";
 import { getStatusTone, getTeamStatusLabel } from "@/lib/status-labels";
 import { loadProjectSubmissionState, projectSubmissionRevision, saveProjectSubmission, type ProjectSaveResult } from "@/lib/project-submission-save";
 import { requireTeamAccess } from "@/lib/team-auth";
@@ -106,14 +107,17 @@ export default async function TeamSubmissionPage({
     );
   }
 
-  const project = projectTeam.projects as ProjectRecord | null;
-  const team = projectTeam.teams as TeamRecord | null;
+  const project = (Array.isArray(projectTeam.projects) ? projectTeam.projects[0] : projectTeam.projects) as ProjectRecord | null;
+  const team = (Array.isArray(projectTeam.teams) ? projectTeam.teams[0] : projectTeam.teams) as TeamRecord | null;
+  const invoiceOnly = isInvoiceOnlyProject(project?.template_type);
 
   await requireTeamAccess(projectTeam.team_id);
 
   const savedState = await loadProjectSubmissionState(supabase, projectTeamId);
   Object.assign(projectTeam, savedState.project);
-  const { data: profile, error: profileError } = await supabase.from("team_profiles").select("*").eq("team_id", projectTeam.team_id).maybeSingle();
+  const { data: profile, error: profileError } = invoiceOnly
+    ? { data: null, error: null }
+    : await supabase.from("team_profiles").select("*").eq("team_id", projectTeam.team_id).maybeSingle();
   if (profileError) throw new Error("口座情報を読み込めません。保存内容は変更していません。");
   const companyInfo = savedState.company;
   const summaryRows = savedState.summary;
@@ -125,7 +129,9 @@ export default async function TeamSubmissionPage({
   const invoiceUploadUrl = getInvoiceUploadUrl(
     team?.short_name || team?.name || ""
   );
-  const invoiceConfirmed = Boolean(invoiceFiles?.length);
+  const invoiceConfirmed = invoiceOnly
+    ? hasConfirmedInvoice(projectTeam.status, projectTeam.submitted_at)
+    : Boolean(invoiceFiles?.length);
 
   const backTeamId = teamId || projectTeam.team_id;
   const backHref = backTeamId
@@ -141,6 +147,7 @@ export default async function TeamSubmissionPage({
           </a>
 
           <h1 className="mt-3 text-2xl font-bold">{project?.title || "-"}</h1>
+          {invoiceOnly && <p className="mt-2 text-sm font-medium text-emerald-700">コンテンツ奨励 · 請求書のみ（結案報告書不要）</p>}
 
           <p className="mt-1 text-sm text-slate-600">
             {team?.name || "-"} / 現在のステータス：
@@ -225,12 +232,13 @@ export default async function TeamSubmissionPage({
           teamId={projectTeam.team_id}
           currentStatus={projectTeam.status}
           baseRevision={projectSubmissionRevision(savedState)}
-          companyInfo={companyInfo}
+          invoiceOnly={invoiceOnly}
+          companyInfo={invoiceOnly ? null : companyInfo}
           profile={profile}
-          summaryRows={summaryRows || []}
-          detailRows={detailRows || []}
-          reportRows={reportRows || []}
-          screenshotFiles={screenshotFiles || []}
+          summaryRows={invoiceOnly ? [] : summaryRows}
+          detailRows={invoiceOnly ? [] : detailRows}
+          reportRows={invoiceOnly ? [] : reportRows}
+          screenshotFiles={invoiceOnly ? [] : screenshotFiles}
           invoiceUploadUrl={invoiceUploadUrl}
           invoiceConfirmed={invoiceConfirmed}
         />
